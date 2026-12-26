@@ -65,3 +65,12 @@ def test_full_app_starts(dashboard):
     result = AppTest.from_file("../dashboard/app.py", default_timeout=30).run()
     assert not result.exception, result.exception
     assert result.title[0].value == "Live monitor"
+
+
+@pytest.mark.parametrize("typed", ["..", "../model", "a b"])
+def test_typed_device_name_cannot_reach_other_routes(dashboard, typed):
+    result = AppTest.from_file("../dashboard/app.py", default_timeout=30)
+    result.session_state["device"] = typed
+    result.run()
+    assert not result.exception, result.exception
+    assert any("Device IDs" in e.value for e in result.error)

@@ -5,6 +5,7 @@ Environment: API_URL (default http://localhost:8000), HEART_API_KEY (if the API 
 """
 
 import os
+import re
 from datetime import UTC, datetime
 
 import pandas as pd
@@ -13,6 +14,7 @@ import requests
 import streamlit as st
 
 API_URL = os.getenv("API_URL", "http://localhost:8000").rstrip("/")
+DEVICE_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"  # same rule as the API
 STALE_SECONDS = 120  # a "live" reading older than this is flagged as out of date
 
 BLUE, RED, MUTED, GRID = "#2a78d6", "#e34948", "#898781", "#e1e0d9"
@@ -309,6 +311,10 @@ def main() -> None:
         st.selectbox("Device", known or ["ESP32_001"], key="device", accept_new_options=True)
         st.caption("Educational prototype trained on synthetic data. **Not a medical device.** "
                    "In an emergency, call your local emergency number.")
+    # The name is typed by the user and goes into API URLs, so check it first.
+    if not re.fullmatch(DEVICE_ID, current_device()):
+        st.error("Device IDs are up to 64 letters, digits, '_', '.' or '-', starting with a letter or digit.")
+        return
     try:
         page.run()
     except ApiError as error:

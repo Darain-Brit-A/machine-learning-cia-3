@@ -124,7 +124,7 @@ curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" \
   -d '{"device_id":"ESP32_001","age":64,"sex":1,"heart_rate_bpm":96,"spo2_percent":95.5,"systolic_bp_mmhg":158,"diastolic_bp_mmhg":98}'
 ```
 
-Only `device_id` and `heart_rate_bpm` are required. Without both blood pressure values the wearable-only model is used (`model_variant` in the response). Other missing inputs are filled with training medians and listed in `imputed_features`. Age and sex are remembered per device. Values outside physical ranges, and timestamps more than 5 minutes in the future, are rejected with 422.
+Only `device_id` and `heart_rate_bpm` are required. Without both blood pressure values the wearable-only model is used (`model_variant` in the response). Other missing inputs are filled with training medians and listed in `imputed_features`. Age and sex are remembered per device. Device IDs are up to 64 letters, digits, `_`, `.` or `-`, starting with a letter or digit. Values outside physical ranges, and timestamps before 2020 or more than 5 minutes in the future, are rejected with 422. Sending the same reading with the same `timestamp` again returns the first result without storing it twice.
 
 `risk_level` is `low` (below that model's threshold), `elevated`, or `high` (0.8 and above). `alert` is true for `high` or for any vital-sign warning, which is worked out separately from the model.
 

@@ -148,3 +148,29 @@ def test_missing_model_gives_503(client):
     app.state.model = None
     assert client.get("/health").status_code == 503
     assert client.post("/predict", json=READING).status_code == 503
+
+
+@pytest.mark.parametrize("stamp", [
+    "0001-01-01T00:00:00Z", "0001-01-01T00:00:00+05:30", "1970-01-01T00:00:05Z",
+])
+def test_clock_that_was_never_set_is_rejected(client, stamp):
+    """Year 1 used to crash with a 500; a 1970 clock piles every reading into one history window."""
+    assert client.post("/predict", json={**READING, "timestamp": stamp}).status_code == 422
+
+
+@pytest.mark.parametrize("device_id", [".", "..", ".hidden"])
+def test_device_id_cannot_act_as_a_url_path(client, device_id):
+    assert client.post("/predict", json={**READING, "device_id": device_id}).status_code == 422
+
+
+def test_retried_reading_is_stored_once(client):
+    first = post(client, timestamp="2026-01-01T00:00:00Z")
+    again = post(client, timestamp="2026-01-01T00:00:00Z")
+    assert again == first
+    assert client.get("/stats/dev-1").json()["readings"] == 1
+
+
+def test_different_values_at_the_same_time_are_both_kept(client):
+    post(client, timestamp="2026-01-01T00:00:00Z")
+    post(client, timestamp="2026-01-01T00:00:00Z", heart_rate_bpm=95)
+    assert client.get("/stats/dev-1").json()["readings"] == 2

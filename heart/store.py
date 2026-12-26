@@ -65,6 +65,15 @@ class Store:
              result["risk_score"], result["prediction"], int(result["alert"])),
         )
 
+    def find(self, device_id: str, timestamp: str, reading: dict) -> dict | None:
+        """The result already stored for exactly this reading, if any."""
+        # shortcut: check-then-insert, so two copies arriving at the same instant are both kept.
+        rows = self._query(
+            "SELECT reading, result FROM readings WHERE device_id = ? AND timestamp = ?",
+            (device_id, timestamp),
+        )
+        return next((json.loads(r["result"]) for r in rows if json.loads(r["reading"]) == reading), None)
+
     def earlier(self, device_id: str, since: str, until: str) -> list[dict]:
         """Readings after `since` and up to `until`, oldest first."""
         rows = self._query(

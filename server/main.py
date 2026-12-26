@@ -32,14 +32,17 @@ def bounded(name: str, default=..., **extra):
     return Field(default, ge=low, le=high, allow_inf_nan=False, **extra)
 
 
-DeviceId = Annotated[str, Path(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]
+# Must start with a letter or digit: "." and ".." would be treated as URL path segments.
+DEVICE_ID = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+EARLIEST = datetime(2020, 1, 1, tzinfo=UTC)  # older means the device clock was never set
+DeviceId = Annotated[str, Path(pattern=DEVICE_ID)]
 Limit = Annotated[int, Query(ge=1, le=1000)]
 
 
 class Reading(BaseModel):
     """One sample from a device. Unknown extra fields are ignored."""
 
-    device_id: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    device_id: str = Field(pattern=DEVICE_ID)
     timestamp: datetime | None = Field(None, description="Defaults to server time. Naive means UTC.")
     heart_rate_bpm: float = bounded("heart_rate_bpm")
     spo2_percent: float | None = bounded("spo2_percent", None)
@@ -56,10 +59,13 @@ class Reading(BaseModel):
     def to_utc(cls, value: datetime | None) -> datetime | None:
         if value is None:
             return None
-        value = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+        value = value.replace(tzinfo=UTC) if value.tzinfo is None else value
+        # Check before converting: converting year 1 with a +offset overflows.
+        if value < EARLIEST:
+            raise ValueError("timestamp is before 2020; check the device clock")
         if value > datetime.now(UTC) + timedelta(minutes=5):
             raise ValueError("timestamp is in the future; check the device clock")
-        return value
+        return value.astimezone(UTC)
 
 
 class Profile(BaseModel):
@@ -168,6 +174,11 @@ def predict(reading: Reading, model: Model, store: Db):
         store.save_profile(reading.device_id, values["age"], values["sex"])
     profile = store.profile(reading.device_id)
     values = {**values, **{k: v for k, v in profile.items() if values[k] is None}}
+
+    # A device that lost the reply sends the same reading again: answer it, don't count it twice.
+    stored = store.find(reading.device_id, timestamp, values)
+    if stored:
+        return {"device_id": reading.device_id, "timestamp": timestamp, **stored}
 
     since = window_start(moment).isoformat(timespec="microseconds")
     earlier = store.earlier(reading.device_id, since, timestamp)
