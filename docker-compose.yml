@@ -6,6 +6,7 @@ services:
       - "${HEART_BIND:-127.0.0.1}:8000:8000"
     environment:
       HEART_API_KEY: ${HEART_API_KEY:-}
+      HEART_ALLOWED_HOSTS: ${HEART_ALLOWED_HOSTS:-}
     volumes:
       - readings:/app/var
     healthcheck:

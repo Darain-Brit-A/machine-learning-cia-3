@@ -1,15 +1,18 @@
 """HTTP API: ingest readings, score them, serve history.
 
 Run with: python -m uvicorn server.main:app
-Environment: HEART_DB, HEART_API_KEY (optional), HEART_CORS_ORIGINS (optional, comma separated).
+Environment: HEART_DB, HEART_API_KEY (optional), HEART_CORS_ORIGINS and HEART_ALLOWED_HOSTS
+(optional, comma separated).
 """
 
+import ipaddress
 import logging
 import os
 import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -132,6 +135,28 @@ app = FastAPI(
     version="2.0.0",
     lifespan=lifespan,
 )
+def known_host(header: str) -> bool:
+    """Block DNS rebinding: a website can point its own domain name at this computer.
+
+    That needs a domain name, so IP addresses are safe to accept. "api" is the Compose service.
+    """
+    try:
+        name = urlsplit(f"//{header}").hostname or ""
+        if name in {"localhost", "api", *os.getenv("HEART_ALLOWED_HOSTS", "").lower().split(",")} - {""}:
+            return True
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+@app.middleware("http")
+async def check_host(request: Request, call_next):
+    if not known_host(request.headers.get("host", "")):
+        return JSONResponse({"detail": "Unknown host name. See HEART_ALLOWED_HOSTS."}, status_code=400)
+    return await call_next(request)
+
+
 origins = [o.strip() for o in os.getenv("HEART_CORS_ORIGINS", "").split(",") if o.strip()]
 if origins:
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])

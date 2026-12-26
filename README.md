@@ -134,6 +134,8 @@ Only `device_id` and `heart_rate_bpm` are required. Without both blood pressure 
 |---|---|
 | `HEART_API_KEY` | When set, every route except `/` and `/health` needs an `X-API-Key` header |
 | `HEART_CORS_ORIGINS` | Comma-separated browser origins to allow (none by default) |
+| `HEART_ALLOWED_HOSTS` | Extra host names the API answers to. IP addresses, `localhost` and `api` always work; other names get 400 |
+| `STREAMLIT_SERVER_ALLOWED_HOSTS` | Host names the dashboard answers to (default: this computer only, see `.streamlit/config.toml`) |
 | `HEART_DB` | Database file (default `data/monitor.db`) |
 | `API_URL` | Where the dashboard and simulator find the API |
 

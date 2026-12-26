@@ -174,3 +174,28 @@ def test_different_values_at_the_same_time_are_both_kept(client):
     post(client, timestamp="2026-01-01T00:00:00Z")
     post(client, timestamp="2026-01-01T00:00:00Z", heart_rate_bpm=95)
     assert client.get("/stats/dev-1").json()["readings"] == 2
+
+
+@pytest.mark.parametrize("host", ["evil.example", "evil.example:8000", "localhost.evil.example", ""])
+def test_unknown_hostname_is_rejected(client, host):
+    """DNS rebinding: a website points its own domain at this computer to read the data."""
+    assert client.get("/devices", headers={"Host": host}).status_code == 400
+
+
+@pytest.mark.parametrize("host", [
+    "localhost:8000", "127.0.0.1:8000", "192.168.1.20:8000", "[::1]:8000", "api:8000",
+])
+def test_local_names_and_ip_addresses_are_accepted(client, host):
+    assert client.get("/devices", headers={"Host": host}).status_code == 200
+
+
+def test_extra_hostname_can_be_allowed(client, monkeypatch):
+    monkeypatch.setenv("HEART_ALLOWED_HOSTS", "monitor.local")
+    assert client.get("/devices", headers={"Host": "monitor.local:8000"}).status_code == 200
+
+
+def test_json_without_a_content_type_is_rejected(client):
+    """A website can send this cross-origin without asking; needs fastapi >= 0.132."""
+    response = client.post("/predict", content='{"device_id": "d", "heart_rate_bpm": 80}')
+    assert response.status_code == 422
+    assert client.get("/devices").json() == []

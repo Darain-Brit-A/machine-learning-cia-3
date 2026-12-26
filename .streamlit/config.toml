@@ -8,6 +8,8 @@ textColor = "#0b0b0b"
 [server]
 # Local only by default; docker-compose overrides this.
 address = "localhost"
+# Refuse other host names, so a website cannot reach the dashboard by DNS rebinding.
+allowedHosts = ["localhost", "127.0.0.1", "::1"]
 
 [browser]
 gatherUsageStats = false
