@@ -65,14 +65,14 @@ class Store:
              result["risk_score"], result["prediction"], int(result["alert"])),
         )
 
-    def earlier(self, device_id: str, timestamp: str, limit: int) -> list[dict]:
-        """Readings up to `timestamp`, oldest first."""
+    def earlier(self, device_id: str, since: str, until: str) -> list[dict]:
+        """Readings after `since` and up to `until`, oldest first."""
         rows = self._query(
-            "SELECT reading FROM readings WHERE device_id = ? AND timestamp <= ? "
-            "ORDER BY timestamp DESC, id DESC LIMIT ?",
-            (device_id, timestamp, limit),
+            "SELECT reading FROM readings WHERE device_id = ? AND timestamp > ? AND timestamp <= ? "
+            "ORDER BY timestamp, id",
+            (device_id, since, until),
         )
-        return [json.loads(r["reading"]) for r in reversed(rows)]
+        return [json.loads(r["reading"]) for r in rows]
 
     def history(self, device_id: str, limit: int) -> list[dict]:
         """Newest first."""

@@ -4,6 +4,7 @@ import numpy as np
 from scipy import signal
 
 MAX_HEART_RATE = 220  # sets the shortest gap allowed between two beats
+MIN_BEAT_SIMILARITY = 0.7  # below this the "beats" do not look alike: noise, not a heartbeat
 
 
 def synthetic_ecg(seconds: float = 10, heart_rate: float = 75, rate: int = 200,
@@ -20,21 +21,35 @@ def synthetic_ecg(seconds: float = 10, heart_rate: float = 75, rate: int = 200,
     return wave + rng.normal(0, noise, len(t))
 
 
+def beat_similarity(trace: np.ndarray, peaks: np.ndarray, rate: int) -> float:
+    """Typical correlation of each beat with the average of the others (1 = identical shapes)."""
+    half = int(0.12 * rate)
+    beats = np.array([trace[p - half:p + half + 1] for p in peaks if half <= p < len(trace) - half])
+    if len(beats) < 3:
+        return 0.0
+    scores = [np.corrcoef(beat, np.delete(beats, i, 0).mean(0))[0, 1] for i, beat in enumerate(beats)]
+    return float(np.nan_to_num(np.median(scores)))
+
+
 def analyse(samples, rate: int = 200) -> dict:
     """Heart rate and HRV from a raw single-lead trace."""
     samples = np.asarray(samples, dtype=float)
     if rate < 100 or len(samples) < 3 * rate:
         raise ValueError("Need at least 3 seconds of ECG sampled at 100 Hz or more")
     band = signal.butter(2, [5, min(20, 0.45 * rate)], btype="band", fs=rate, output="sos")
-    energy = signal.sosfiltfilt(band, samples) ** 2
+    trace = signal.sosfiltfilt(band, samples)
+    energy = trace ** 2
     height = 0.3 * np.percentile(energy, 99)
     peaks, _ = signal.find_peaks(energy, height=height, distance=int(rate * 60 / MAX_HEART_RATE))
-    if len(peaks) < 3 or height <= 0:
-        return {"beats": len(peaks), "heart_rate_bpm": None, "rr_interval_ms": None,
-                "rmssd_ms": None, "sdnn_ms": None, "r_peaks": peaks.tolist()}
+    similarity = beat_similarity(trace, peaks, rate) if height > 0 else 0.0
+    quality = round(100 * max(similarity, 0.0), 1)
+    if similarity < MIN_BEAT_SIMILARITY:
+        return {"beats": len(peaks), "signal_quality": quality, "heart_rate_bpm": None,
+                "rr_interval_ms": None, "rmssd_ms": None, "sdnn_ms": None, "r_peaks": peaks.tolist()}
     rr = np.diff(peaks) / rate * 1000
     return {
         "beats": len(peaks),
+        "signal_quality": quality,
         "heart_rate_bpm": float(60_000 / rr.mean()),
         "rr_interval_ms": float(rr.mean()),
         "rmssd_ms": float(np.sqrt(np.mean(np.diff(rr) ** 2))),

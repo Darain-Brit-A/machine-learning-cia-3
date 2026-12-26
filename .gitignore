@@ -2,3 +2,8 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
+data/monitor.db*
+catboost_info/
+data/predictions.db
+.ruff_cache/
+.env

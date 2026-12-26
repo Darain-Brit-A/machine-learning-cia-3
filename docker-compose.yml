@@ -1,24 +1,32 @@
-version: "3.9"
-
 services:
   api:
     build: .
-    container_name: heart-disease-api
-    command: python3 -m uvicorn server.main:app --host 0.0.0.0 --port 8000
     ports:
-      - "8000:8000"
+      # This computer only. To accept a device on the network, set HEART_API_KEY and HEART_BIND=0.0.0.0.
+      - "${HEART_BIND:-127.0.0.1}:8000:8000"
+    environment:
+      HEART_API_KEY: ${HEART_API_KEY:-}
     volumes:
-      - ./data:/app/data
-      - ./models:/app/models
+      - readings:/app/var
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
     restart: unless-stopped
 
   dashboard:
     build: .
-    container_name: heart-disease-dashboard
-    command: python3 -m streamlit run dashboard/app.py --server.headless true --server.address 0.0.0.0 --server.port 8501
+    command: python -m streamlit run dashboard/app.py --server.headless true --server.address 0.0.0.0
     ports:
-      - "8501:8501"
-    volumes:
-      - ./data:/app/data
-      - ./models:/app/models
+      - "127.0.0.1:8501:8501"
+    environment:
+      API_URL: http://api:8000
+      HEART_API_KEY: ${HEART_API_KEY:-}
+    depends_on:
+      api:
+        condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  readings:

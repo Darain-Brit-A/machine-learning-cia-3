@@ -1,647 +1,318 @@
-"""
-Streamlit Dashboard for Real-Time Heart Disease Prediction
+"""Streamlit dashboard. Talks to the API only.
 
-Interactive web interface showing:
-- Live vital signs and ECG
-- Risk predictions
-- SHAP feature explanations
-- Historical trends
-- Device status and alerts
+Run with: streamlit run dashboard/app.py
+Environment: API_URL (default http://localhost:8000), HEART_API_KEY (if the API requires one).
 """
 
-import streamlit as st
+import os
+from datetime import UTC, datetime
+
 import pandas as pd
-import numpy as np
-import requests
-import json
-from datetime import datetime, timedelta
 import plotly.graph_objects as go
-import plotly.express as px
-from pathlib import Path
-import sqlite3
+import requests
+import streamlit as st
 
-# ============================================================================
-# PAGE CONFIGURATION
-# ============================================================================
+API_URL = os.getenv("API_URL", "http://localhost:8000").rstrip("/")
+STALE_SECONDS = 120  # a "live" reading older than this is flagged as out of date
 
-st.set_page_config(
-    page_title="IoT Heart Disease Prediction",
-    page_icon="❤️",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
-
-# Custom CSS
-st.markdown("""
-    <style>
-    .stApp {
-        background: linear-gradient(135deg, #f4f8ff 0%, #eef7f4 100%);
-    }
-    /* Force all headings and text to be dark/legible on light background */
-    .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5, .stApp h6,
-    .stApp p, .stApp label, .stApp span, .stApp div {
-        color: #1a202c;
-    }
-    .stApp [data-testid="stMetricLabel"] { color: #4b5563 !important; }
-    .stApp [data-testid="stMetricValue"] { color: #111827 !important; }
-    .block-container {
-        padding-top: 1.5rem;
-        padding-bottom: 2rem;
-    }
-    .metric-card {
-        background: linear-gradient(180deg, #ffffff 0%, #f3f7ff 100%);
-        padding: 18px 20px;
-        border-radius: 16px;
-        margin: 10px 0;
-        border: 1px solid rgba(25, 118, 210, 0.08);
-        box-shadow: 0 6px 18px rgba(31, 41, 55, 0.08);
-    }
-    .alert-high { color: #d32f2f; font-weight: bold; }
-    .alert-medium { color: #f57c00; font-weight: bold; }
-    .alert-low { color: #388e3c; font-weight: bold; }
-    .status-pill {
-        display: inline-block;
-        padding: 6px 12px;
-        border-radius: 999px;
-        font-size: 0.85rem;
-        font-weight: 700;
-        background: rgba(56, 142, 60, 0.12);
-        color: #1b5e20;
-        border: 1px solid rgba(56, 142, 60, 0.18);
-    }
-    .status-pill.alert {
-        background: rgba(211, 47, 47, 0.12);
-        color: #b71c1c;
-        border-color: rgba(211, 47, 47, 0.18);
-    }
-    .status-pill.warning {
-        background: rgba(245, 124, 0, 0.12);
-        color: #e65100;
-        border-color: rgba(245, 124, 0, 0.18);
-    }
-    .sidebar .block-container {
-        padding-top: 1rem;
-    }
-    section[data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #f8fbff 0%, #eef7f2 100%);
-    }
-    </style>
-""", unsafe_allow_html=True)
-
-# ============================================================================
-# CONFIG
-# ============================================================================
-
-API_URL = "http://localhost:8000"
-DB_PATH = "data/predictions.db"
-
-# ============================================================================
-# HELPER FUNCTIONS
-# ============================================================================
-
-@st.cache_resource
-def get_db_connection():
-    """Get database connection."""
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+BLUE, RED, MUTED, GRID = "#2a78d6", "#e34948", "#898781", "#e1e0d9"
+LEVELS = {
+    "low": ("success", ":material/check_circle:", "Low risk"),
+    "elevated": ("warning", ":material/warning:", "Elevated risk"),
+    "high": ("error", ":material/error:", "High risk"),
+}
+VITALS = [  # key, label, unit, decimals, short label for the narrow tiles
+    ("heart_rate_bpm", "Heart rate", "bpm", 0, "Pulse"),
+    ("spo2_percent", "SpO₂", "%", 1, "SpO₂ %"),
+    ("systolic_bp_mmhg", "Systolic BP", "mm Hg", 0, "Systolic"),
+    ("diastolic_bp_mmhg", "Diastolic BP", "mm Hg", 0, "Diastolic"),
+    ("body_temperature_c", "Temperature", "°C", 1, "Temp °C"),
+]
 
 
-def fetch_latest_data(device_id):
-    """Fetch latest reading and prediction from API."""
+def percent(score: float) -> str:
+    """A model is never certain, so don't print 0% or 100%."""
+    return "<0.1%" if score < 0.001 else ">99.9%" if score > 0.999 else f"{score:.1%}"
+
+
+class ApiError(Exception):
+    pass
+
+
+def api(method: str, path: str, **kwargs):
+    key = os.getenv("HEART_API_KEY")
     try:
-        response = requests.get(f"{API_URL}/latest/{device_id}", timeout=5)
-        if response.status_code == 200:
-            return response.json()
-    except:
-        pass
-    return None
-
-
-def fetch_device_predictions(device_id, limit=50):
-    """Fetch prediction history."""
-    try:
-        response = requests.get(f"{API_URL}/predictions/{device_id}?limit={limit}", timeout=5)
-        if response.status_code == 200:
-            return response.json()
-    except:
-        pass
-    return []
-
-
-def fetch_device_stats(device_id):
-    """Fetch device statistics."""
-    try:
-        response = requests.get(f"{API_URL}/stats/{device_id}", timeout=5)
-        if response.status_code == 200:
-            return response.json()
-    except:
-        pass
-    return None
-
-
-def get_risk_color(risk_score):
-    """Get color based on risk level."""
-    if risk_score > 0.7:
-        return "#d32f2f"  # Red
-    elif risk_score > 0.4:
-        return "#f57c00"  # Orange
-    else:
-        return "#388e3c"  # Green
-
-
-def get_risk_level(risk_score):
-    """Get risk level text."""
-    if risk_score > 0.7:
-        return "⚠️ HIGH RISK"
-    elif risk_score > 0.4:
-        return "⚡ MODERATE RISK"
-    else:
-        return "✓ LOWER RISK"
-
-
-def create_vital_gauge(value, min_val, max_val, optimal_min, optimal_max, title, unit):
-    """Create gauge chart for vital sign."""
-    
-    fig = go.Figure(data=[go.Indicator(
-        mode="gauge+number+delta",
-        value=value,
-        title={'text': title},
-        delta={'reference': (optimal_min + optimal_max) / 2},
-        gauge={
-            'axis': {'range': [min_val, max_val]},
-            'bar': {'color': get_risk_color(0.5 if optimal_min <= value <= optimal_max else 0.8)},
-            'steps': [
-                {'range': [min_val, optimal_min], 'color': '#ffebee'},
-                {'range': [optimal_min, optimal_max], 'color': '#e8f5e9'},
-                {'range': [optimal_max, max_val], 'color': '#ffebee'}
-            ],
-            'threshold': {
-                'line': {'color': 'red', 'width': 4},
-                'thickness': 0.75,
-                'value': optimal_max
-            }
-        },
-        # suffix=unit,
-        number={'suffix': unit}
-    )])
-    
-    fig.update_layout(height=300, margin=dict(l=0, r=0, t=50, b=0))
-    return fig
-
-
-def create_ecg_plot():
-    """Create synthetic ECG waveform."""
-    t = np.linspace(0, 10, 1000)
-    ecg = np.sin(2 * np.pi * 1.2 * t) + 0.3 * np.sin(2 * np.pi * 3 * t) + 0.1 * np.random.normal(0, 0.05, 1000)
-    
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(
-        x=t, y=ecg,
-        mode='lines',
-        name='ECG Signal',
-        line=dict(color='#1976d2', width=2)
-    ))
-    
-    fig.update_layout(
-        title='ECG Waveform',
-        xaxis_title='Time (seconds)',
-        yaxis_title='Amplitude (mV)',
-        height=300,
-        hovermode='x unified',
-        margin=dict(l=0, r=0, t=50, b=0)
-    )
-    
-    return fig
-
-
-def create_trend_chart(predictions):
-    """Create risk score trend chart."""
-    if not predictions:
-        st.info("No historical data available")
-        return None
-    
-    df = pd.DataFrame([
-        {
-            'timestamp': p['timestamp'],
-            'risk_score': p['risk_score'],
-            'prediction': p['prediction']
-        }
-        for p in predictions
-    ])
-    
-    df['timestamp'] = pd.to_datetime(df['timestamp'])
-    df = df.sort_values('timestamp')
-    
-    fig = go.Figure()
-    
-    fig.add_trace(go.Scatter(
-        x=df['timestamp'],
-        y=df['risk_score'],
-        mode='lines+markers',
-        name='Risk Score',
-        line=dict(color='#d32f2f', width=2),
-        marker=dict(size=6)
-    ))
-    
-    fig.add_hline(y=0.5, line_dash="dash", line_color="orange", 
-                  annotation_text="Alert Threshold", annotation_position="right")
-    
-    fig.update_layout(
-        title='Risk Score Trend',
-        xaxis_title='Time',
-        yaxis_title='Risk Score (0-1)',
-        height=300,
-        hovermode='x unified',
-        margin=dict(l=0, r=0, t=50, b=0)
-    )
-    
-    return fig
-
-
-def create_feature_importance_chart(explanation):
-    """Create feature importance chart from SHAP."""
-    
-    if 'shap_explanation' not in explanation:
-        st.info("SHAP explanation not available")
-        return None
-    
-    shap_exp = explanation['shap_explanation']
-    
-    features = [f['feature'] for f in shap_exp['all_features'][:10]]
-    values = [f['shap_value'] for f in shap_exp['all_features'][:10]]
-    
-    colors = ['#d32f2f' if v > 0 else '#388e3c' for v in values]
-    
-    fig = go.Figure(data=[
-        go.Bar(
-            y=features,
-            x=[abs(v) for v in values],
-            orientation='h',
-            marker_color=colors
+        response = requests.request(
+            method, f"{API_URL}{path}", headers={"X-API-Key": key} if key else {}, timeout=10, **kwargs
         )
+        response.raise_for_status()
+    except requests.HTTPError as error:
+        raise ApiError(f"The API returned {error.response.status_code} for {path}.") from error
+    except requests.RequestException as error:
+        raise ApiError(f"Cannot reach the API at {API_URL}. Is it running?") from error
+    return response.json()
+
+
+def chart(figure: go.Figure, height: int = 260, **layout) -> None:
+    figure.update_layout(
+        height=height, margin=dict(l=0, r=8, t=36, b=0), showlegend=False,
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", **layout,
+    )
+    figure.update_xaxes(gridcolor=GRID, zeroline=False, automargin=True)
+    figure.update_yaxes(gridcolor=GRID, zeroline=False, automargin=True)
+    st.plotly_chart(figure, width="stretch", theme=None, config={"displayModeBar": False})
+
+
+def line(x, y, title: str, hover: str, height: int = 220, threshold: float | None = None,
+         diagonal: bool = False, **layout):
+    figure = go.Figure(go.Scatter(
+        x=x, y=y, mode="lines+markers", line=dict(color=BLUE, width=2), marker=dict(size=6),
+        hovertemplate=hover + "<extra></extra>",
+    ))
+    if threshold is not None:
+        figure.add_hline(y=threshold, line=dict(color=MUTED, dash="dash", width=1),
+                         annotation_text=f"flag at {threshold:.0%}", annotation_font_color=MUTED)
+    if diagonal:
+        figure.add_shape(type="line", x0=0, y0=0, x1=1, y1=1, line=dict(color=MUTED, dash="dash", width=1))
+    chart(figure, height, title=title, **layout)
+
+
+def contribution_chart(explanation: list[dict], top: int = 8) -> None:
+    items = explanation[:top][::-1]
+    values = [i["contribution"] for i in items]
+    figure = go.Figure(go.Bar(
+        x=values, y=[i["label"] for i in items], orientation="h",
+        marker=dict(color=[RED if v > 0 else BLUE for v in values], cornerradius=4),
+        customdata=[["not measured" if i["value"] is None else i["value"]] for i in items],
+        hovertemplate="%{y}: %{customdata[0]}<br>contribution %{x:+.2f}<extra></extra>",
+    ))
+    chart(figure, 300, title="What moved this score", bargap=0.35)
+    st.caption("Red bars to the right raise the risk, blue bars to the left lower it, "
+               "compared with an average patient.")
+
+
+def show_result(result: dict) -> None:
+    kind, icon, label = LEVELS[result["risk_level"]]
+    getattr(st, kind)(f"**{label}**: model score {percent(result['risk_score'])} "
+                      f"(flagged from {result['threshold']:.1%})", icon=icon)
+    if result.get("model_variant") == "wearable":
+        st.info("No blood pressure reading, so this score comes from the wearable-only model, "
+                "which is less accurate.", icon=":material/blood_pressure:")
+    for alert in result.get("alerts", []):
+        icon = ":material/emergency:" if alert["severity"] == "critical" else ":material/notifications:"
+        st.markdown(f"{icon} **{alert['severity'].title()}**: {alert['message']}")
+
+
+def current_device() -> str:
+    return st.session_state.get("device", "ESP32_001")
+
+
+@st.fragment(run_every=5)
+def live_panel() -> None:
+    device = current_device()
+    try:
+        rows = api("GET", f"/readings/{device}", params={"limit": 60})
+    except ApiError as error:
+        st.error(str(error))
+        return
+    if not rows:
+        st.info(f"No readings from **{device}** yet. Send some with:")
+        st.code(f"python scripts/mock_iot_device.py --device {device}")
+        return
+
+    latest, previous = rows[0], rows[1] if len(rows) > 1 else None
+    reading, result = latest["reading"], latest["result"]
+    age = (datetime.now(UTC) - datetime.fromisoformat(latest["timestamp"])).total_seconds()
+    if age > STALE_SECONDS:
+        ago = f"{age / 60:.0f} minutes" if age < 7200 else f"{age / 3600:.0f} hours"
+        st.warning(f"**Not live**: the last reading from this device is {ago} old. "
+                   "Check that the device is still sending.", icon=":material/sensors_off:")
+    show_result(result)
+    if result["imputed_features"]:
+        names = ", ".join(n.replace("_", " ") for n in result["imputed_features"])
+        st.warning(f"Not measured, filled with typical values: {names}. Treat the score with caution.")
+
+    for column, (key, label, unit, digits, short) in zip(st.columns(len(VITALS)), VITALS, strict=True):
+        value = reading.get(key)
+        before = previous["reading"].get(key) if previous else None
+        column.metric(
+            short, "n/a" if value is None else f"{value:.{digits}f}",
+            None if value is None or before is None else f"{value - before:+.{digits}f}",
+            delta_color="off", border=True, help=f"{label}, {unit}",
+        )
+    st.caption(f"Last reading {latest['timestamp'][:19].replace('T', ' ')} UTC. Refreshes every 5 seconds. "
+               "Pulse in bpm, blood pressure in mm Hg.")
+
+    left, right = st.columns([3, 2])
+    with left:
+        ordered = rows[::-1]
+        line(pd.to_datetime([r["timestamp"] for r in ordered]), [r["result"]["risk_score"] for r in ordered],
+             "Risk score, recent readings", "%{x|%H:%M:%S}<br>%{y:.1%}", 300,
+             threshold=result["threshold"], yaxis=dict(range=[0, 1.02], tickformat=".0%"))
+    with right:
+        contribution_chart(result["explanation"])
+
+
+def live_page() -> None:
+    st.title("Live monitor")
+    live_panel()
+
+
+def history_page() -> None:
+    st.title("History")
+    device = current_device()
+    limit = st.select_slider("Readings to load", [50, 100, 250, 500, 1000], value=250)
+    stats = api("GET", f"/stats/{device}")
+    rows = api("GET", f"/readings/{device}", params={"limit": limit})
+    if not rows:
+        st.info(f"No readings from **{device}** yet.")
+        return
+
+    columns = st.columns(4)
+    columns[0].metric("Readings", f"{stats['readings']:,}", border=True)
+    columns[1].metric("Flagged", f"{stats['flagged']:,}", border=True)
+    columns[2].metric("Alerts", f"{stats['alerts']:,}", border=True)
+    columns[3].metric("Mean score", percent(stats["average_risk"]), border=True)
+
+    table = pd.DataFrame([
+        {"time": r["timestamp"], **{k: r["reading"].get(k) for k, *_ in VITALS},
+         "risk_score": r["result"]["risk_score"], "risk_level": r["result"]["risk_level"],
+         "alerts": "; ".join(a["message"] for a in r["result"]["alerts"])}
+        for r in rows
     ])
-    
-    fig.update_layout(
-        title='Top Feature Contributors (SHAP)',
-        xaxis_title='Absolute SHAP Value',
-        yaxis_title='Feature',
-        height=300,
-        margin=dict(l=0, r=0, t=50, b=0),
-        showlegend=False
+    table["time"] = pd.to_datetime(table["time"])
+    ordered = table.sort_values("time")
+
+    columns = st.columns(2)
+    measured = [v for v in VITALS if ordered[v[0]].notna().any()]  # no empty charts
+    for index, (key, label, unit, digits, _) in enumerate(measured):
+        with columns[index % 2]:
+            line(ordered["time"], ordered[key], f"{label} ({unit})", f"%{{x}}<br>%{{y:.{digits}f}} {unit}")
+    with columns[1]:
+        line(ordered["time"], ordered["risk_score"], "Risk score", "%{x}<br>%{y:.1%}",
+             yaxis=dict(range=[0, 1.02], tickformat=".0%"))
+
+    st.subheader("Readings")
+    st.dataframe(table, hide_index=True, width="stretch", column_config={
+        **{key: f"{label} ({unit})" for key, label, unit, *_ in VITALS},
+        "risk_level": "Level", "alerts": "Alerts",
+        "time": st.column_config.DatetimeColumn("Time (UTC)", format="YYYY-MM-DD HH:mm:ss"),
+        "risk_score": st.column_config.ProgressColumn("Risk", min_value=0, max_value=1, format="percent"),
+    })
+    st.download_button("Download CSV", table.to_csv(index=False), f"{device}.csv", "text/csv")
+
+
+def what_if_page() -> None:
+    st.title("What if?")
+    st.caption("Change the values and see how the model responds. Nothing is saved. "
+               "The values are treated as the patient's steady recent state.")
+    inputs, output = st.columns([2, 3])
+    with inputs:
+        has_pressure = st.toggle("Blood pressure available", value=True)
+        case = {
+            "age": st.slider("Age", 30, 85, 60),
+            "sex": {"Female": 0, "Male": 1}[st.radio("Sex", ["Female", "Male"], horizontal=True)],
+            "heart_rate_bpm": st.slider("Heart rate (bpm)", 40, 180, 82),
+            "systolic_bp_mmhg": st.slider("Systolic BP (mm Hg)", 90, 200, 140, disabled=not has_pressure),
+            "diastolic_bp_mmhg": st.slider("Diastolic BP (mm Hg)", 60, 130, 92, disabled=not has_pressure),
+            "spo2_percent": st.slider("SpO₂ (%)", 85, 100, 97),
+            "body_temperature_c": st.slider("Temperature (°C)", 35.0, 40.0, 36.7, 0.1),
+            "activity_level": st.select_slider(
+                "Activity", [0, 1, 2, 3], format_func=["Rest", "Light", "Moderate", "Vigorous"].__getitem__),
+        }
+    if not has_pressure:
+        del case["systolic_bp_mmhg"], case["diastolic_bp_mmhg"]
+    with output:
+        result = api("POST", "/simulate", json=case)
+        show_result(result)
+        contribution_chart(result["explanation"], top=12)
+
+
+def model_page() -> None:
+    st.title("Model performance")
+    metadata = api("GET", "/model")
+    data = metadata["data"]
+    st.warning("These numbers come from **synthetic** data. They describe how well the models learned "
+               "the data generator, not how they would perform on people.", icon=":material/science:")
+    names = {"With blood pressure": "full", "Wearable only (no blood pressure)": "wearable"}
+    chosen = st.radio("Model", list(names), horizontal=True)
+    card = metadata["variants"][names[chosen]]
+    test, interval = card["test"], card["test_ci95"]
+    st.markdown(f"**{card['model']}**, tested on {data['test_patients']} patients "
+                f"({data['test_readings']:,} readings) never used in training. "
+                f"{data['positive_rate']:.1%} of readings are positive.")
+
+    shown = [("recall", "Recall"), ("precision", "Precision"), ("f1", "F1"),
+             ("accuracy", "Accuracy"), ("average_precision", "Average precision"), ("roc_auc", "ROC AUC")]
+    for start in (0, 3):
+        for column, (key, label) in zip(st.columns(3), shown[start:start + 3], strict=True):
+            column.metric(label, f"{test[key]:.3f}", border=True)
+            column.caption(f"95% interval {interval[key][0]:.3f} to {interval[key][1]:.3f}")
+
+    confusion = test["confusion"]
+    rule, age_only = metadata["rule_baseline"], metadata["age_only_baseline"]
+    st.markdown(
+        f"It catches **{confusion['tp']:,}** of {confusion['tp'] + confusion['fn']:,} positive readings "
+        f"and raises **{confusion['fp']:,}** false alarms. For comparison, a plain rule (recent systolic "
+        f"≥ 150 or heart rate ≥ 100) has recall {rule['recall']:.2f} and precision {rule['precision']:.2f}; "
+        f"age alone has average precision {age_only['average_precision']:.2f}."
     )
-    
-    return fig
+    st.markdown("**If an input is not supplied**")
+    st.dataframe(pd.DataFrame([
+        {"Missing": name, "Recall": r["recall"], "Precision": r["precision"]}
+        for name, r in card["test_without"].items()
+    ]).round(3), hide_index=True, width="stretch")
+
+    curves = card["curves"]
+    first, second = st.columns(2)
+    with first:
+        line(curves["pr"]["recall"], curves["pr"]["precision"], "Precision against recall",
+             "recall %{x:.2f}<br>precision %{y:.2f}", 320,
+             xaxis=dict(title="Recall"), yaxis=dict(title="Precision", range=[0, 1.02]))
+    with second:
+        line(curves["calibration"]["predicted"], curves["calibration"]["observed"],
+             "Calibration: predicted against observed", "predicted %{x:.2f}<br>observed %{y:.2f}", 320,
+             diagonal=True, xaxis=dict(title="Predicted probability"), yaxis=dict(title="Observed share"))
+        st.caption("Points on the dashed line mean the probabilities can be taken at face value.")
+
+    importance = sorted(card["importance"].items(), key=lambda item: item[1])
+    figure = go.Figure(go.Bar(
+        x=[v for _, v in importance], y=[k.replace("_", " ") for k, _ in importance], orientation="h",
+        marker=dict(color=BLUE, cornerradius=4), hovertemplate="%{y}: %{x:.2f}<extra></extra>",
+    ))
+    chart(figure, 360, title="Average influence of each input")
+
+    st.subheader("Candidates compared")
+    st.dataframe(pd.DataFrame([
+        {"Model": name,
+         "CV average precision": r["cv_average_precision"], "± std. error": r["cv_standard_error"],
+         "Test average precision": r["test"]["average_precision"], "Test recall": r["test"]["recall"],
+         "Test precision": r["test"]["precision"]}
+        for name, r in card["candidates"].items()
+    ]).round(3), hide_index=True, width="stretch")
+    st.caption("The simplest model within one standard error of the best cross-validation score is used.")
 
 
-# ============================================================================
-# MAIN APP
-# ============================================================================
-
-def main():
-    """Main Streamlit app."""
-
-    st.title("❤️ IoT Heart Disease Prediction Dashboard")
-    st.markdown("<div style='margin-top:-0.3rem; margin-bottom:1rem; color:#4b5563; font-size:1.1rem;'>Real-time cardiovascular monitoring with explainable AI</div>", unsafe_allow_html=True)
-
-    # Sidebar
-    st.sidebar.title("Navigation")
-    page = st.sidebar.radio("Select Page", [
-        "🏥 Live Monitor",
-        "📊 Analytics & History",
-        "🔍 Model Explanation",
-        "ℹ️ System Info"
+def main() -> None:
+    st.set_page_config(page_title="Heart Risk Monitor", page_icon=":material/monitor_heart:", layout="wide")
+    page = st.navigation([
+        st.Page(live_page, title="Live monitor", icon=":material/monitor_heart:", default=True),
+        st.Page(history_page, title="History", icon=":material/timeline:"),
+        st.Page(what_if_page, title="What if?", icon=":material/tune:"),
+        st.Page(model_page, title="Model", icon=":material/query_stats:"),
     ])
-
-    # Device selection
-    device_id = st.sidebar.text_input(
-        "Device/Patient ID",
-        value="ESP32_001",
-        help="Enter device ID to monitor. The mock IoT device sends data for ESP32_001 by default."
-    )
-
-    # Refresh rate
-    refresh_interval = st.sidebar.slider(
-        "Auto-refresh (seconds)",
-        min_value=5,
-        max_value=60,
-        value=10
-    )
-
-    st.sidebar.markdown("---")
-    if st.sidebar.button("🔄 Refresh data now", use_container_width=True):
-        st.rerun()
-
-    if page == "🏥 Live Monitor":
-        latest_data = fetch_latest_data(device_id)
-        if latest_data is not None:
-            reading = latest_data.get('reading')
-            prediction = latest_data.get('prediction')
-            if reading and prediction:
-                status_class = 'alert' if prediction.get('alert') else 'warning' if prediction.get('risk_score', 0) > 0.4 else ''
-                status_text = get_risk_level(prediction['risk_score'])
-                st.markdown(f'<div class="status-pill {status_class}">{status_text}</div>', unsafe_allow_html=True)
-            else:
-                st.markdown('<div class="status-pill warning">Waiting for full payload</div>', unsafe_allow_html=True)
-    
-    # ========================================================================
-    # PAGE: LIVE MONITOR
-    # ========================================================================
-    
-    if page == "🏥 Live Monitor":
-        st.header("Live Vital Signs & Risk Assessment")
-        
-        # Fetch latest data
-        latest_data = fetch_latest_data(device_id)
-        
-        if latest_data is None:
-            st.warning(f"No data found for device: {device_id}")
-            st.info("Please make sure the server is running and predictions have been made.")
-            return
-        
-        reading = latest_data.get('reading')
-        prediction = latest_data.get('prediction')
-        
-        if not reading or not prediction:
-            st.warning("Incomplete data received")
-            return
-        
-        # ====== ALERT BANNER ======
-        if prediction.get('alert'):
-            st.error(f"🚨 ALERT: {get_risk_level(prediction['risk_score'])}")
-        else:
-            st.success(f"✓ Status: {get_risk_level(prediction['risk_score'])}")
-        
-        # ====== TOP METRICS ======
-        st.subheader("Current Vital Signs")
-        
-        col1, col2, col3, col4 = st.columns(4)
-        
-        with col1:
-            st.metric(
-                "Heart Rate (bpm)",
-                f"{reading['heart_rate_bpm']:.0f}"
-            )
-        
-        with col2:
-            st.metric(
-                "SpO₂ (%)",
-                f"{reading['spo2_percent']:.1f}"
-            )
-        
-        with col3:
-            st.metric(
-                "Temperature (°C)",
-                f"{reading['body_temperature_c']:.1f}"
-            )
-        
-        with col4:
-            st.metric(
-                "Risk Score",
-                f"{prediction['risk_score']:.1%}"
-            )
-        
-        # ====== VITAL GAUGES ======
-        st.subheader("Vital Sign Gauges")
-        
-        col1, col2, col3 = st.columns(3)
-        
-        with col1:
-            fig = create_vital_gauge(
-                reading['heart_rate_bpm'], 40, 150, 60, 100,
-                'Heart Rate', ' bpm'
-            )
-            st.plotly_chart(fig, use_container_width=True)
-        
-        with col2:
-            fig = create_vital_gauge(
-                reading['spo2_percent'], 90, 100, 95, 100,
-                'SpO₂', ' %'
-            )
-            st.plotly_chart(fig, use_container_width=True)
-        
-        with col3:
-            fig = create_vital_gauge(
-                reading['body_temperature_c'], 35, 39, 36.5, 37.5,
-                'Temperature', ' °C'
-            )
-            st.plotly_chart(fig, use_container_width=True)
-        
-        # ====== ECG & BLOOD PRESSURE ======
-        st.subheader("ECG & Blood Pressure")
-        
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            fig = create_ecg_plot()
-            st.plotly_chart(fig, use_container_width=True)
-        
-        with col2:
-            st.metric("Systolic BP (mm Hg)", f"{reading['systolic_bp_mmhg']:.0f}")
-            st.metric("Diastolic BP (mm Hg)", f"{reading['diastolic_bp_mmhg']:.0f}")
-            
-            if reading.get('ecg_signal_quality'):
-                col_a, col_b = st.columns(2)
-                with col_a:
-                    st.metric("ECG Signal Quality (%)", f"{reading['ecg_signal_quality']:.0f}")
-                with col_b:
-                    st.metric("Activity Level", reading.get('activity_level', 0))
-        
-        # ====== PREDICTION DETAILS ======
-        st.subheader("Risk Assessment Details")
-        
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            st.metric("Prediction", "Higher Risk" if prediction['prediction'] == 1 else "Lower Risk")
-            st.metric("Confidence", f"{prediction['confidence']:.1%}")
-        
-        with col2:
-            st.metric("Timestamp", reading['timestamp'])
-            st.metric("Device ID", device_id)
-        
-        # ====== MESSAGES ======
-        st.info(prediction.get('message', 'No message available'))
-    
-    # ========================================================================
-    # PAGE: ANALYTICS & HISTORY
-    # ========================================================================
-    
-    elif page == "📊 Analytics & History":
-        st.header("Analytics & Historical Trends")
-        
-        # Get statistics
-        stats = fetch_device_stats(device_id)
-        
-        if stats:
-            col1, col2, col3, col4 = st.columns(4)
-            
-            with col1:
-                st.metric("Total Readings", stats.get('reading_count', 0))
-            with col2:
-                st.metric("High Risk Alerts", stats.get('high_risk_count', 0))
-            with col3:
-                st.metric("Avg Heart Rate", f"{stats.get('avg_hr', 0):.0f} bpm")
-            with col4:
-                st.metric("Avg SpO₂", f"{stats.get('avg_spo2', 0):.1f} %")
-        
-        # Risk score trend
-        st.subheader("Risk Score Trend")
-        predictions = fetch_device_predictions(device_id, limit=100)
-        
-        if predictions:
-            fig = create_trend_chart(predictions)
-            if fig:
-                st.plotly_chart(fig, use_container_width=True)
-        else:
-            st.info("No historical data available")
-        
-        # Predictions table
-        st.subheader("Recent Predictions")
-        if predictions:
-            df_preds = pd.DataFrame([
-                {
-                    'Timestamp': p['timestamp'],
-                    'Risk Score': f"{p['risk_score']:.1%}",
-                    'Prediction': 'High Risk' if p['prediction'] == 1 else 'Low Risk',
-                    'Confidence': f"{p['confidence']:.1%}",
-                    'Alert': '🚨' if p['alert'] else '✓'
-                }
-                for p in predictions[:20]
-            ])
-            st.dataframe(df_preds, use_container_width=True)
-    
-    # ========================================================================
-    # PAGE: MODEL EXPLANATION
-    # ========================================================================
-    
-    elif page == "🔍 Model Explanation":
-        st.header("Model Prediction Explanation (SHAP)")
-        st.markdown("Understanding which features contributed to the risk prediction")
-        
-        latest_data = fetch_latest_data(device_id)
-        
-        if latest_data is None:
-            st.warning(f"No data found for device: {device_id}")
-            return
-        
-        prediction = latest_data.get('prediction')
-        
-        if not prediction:
-            st.warning("Prediction data not available")
-            return
-        
-        explanation = prediction.get('explanation', {})
-        
-        # Display prediction
-        st.subheader("Current Prediction")
-        col1, col2, col3 = st.columns(3)
-        
-        with col1:
-            st.metric("Predicted Class", explanation.get('prediction_class', 'Unknown'))
-        with col2:
-            st.metric("Risk Score", f"{explanation.get('risk_score', 0):.1%}")
-        with col3:
-            st.metric("Confidence", f"{explanation.get('confidence', 0):.1%}")
-        
-        # SHAP explanation
-        st.subheader("Feature Contributions (SHAP)")
-        
-        if 'shap_explanation' in explanation:
-            shap_exp = explanation['shap_explanation']
-            
-            col1, col2 = st.columns(2)
-            
-            with col1:
-                st.markdown("**Top Positive Contributors** (increase risk)")
-                for contrib in shap_exp.get('top_positive_contributors', []):
-                    st.write(f"- {contrib['feature']}: {contrib['shap_value']:.4f}")
-            
-            with col2:
-                st.markdown("**Top Negative Contributors** (decrease risk)")
-                for contrib in shap_exp.get('top_negative_contributors', []):
-                    st.write(f"- {contrib['feature']}: {contrib['shap_value']:.4f}")
-        
-        # Feature importance chart
-        st.subheader("Feature Importance Visualization")
-        fig = create_feature_importance_chart(explanation)
-        if fig:
-            st.plotly_chart(fig, use_container_width=True)
-        
-        # Model details
-        st.subheader("Model Information")
-        st.write(f"**Model Type:** {explanation.get('model_type', 'Unknown')}")
-        
-        if 'top_features' in explanation:
-            st.markdown("**Top Features (by importance):**")
-            for feat in explanation['top_features']:
-                st.write(f"- {feat['feature']}: {feat['importance']:.4f}")
-    
-    # ========================================================================
-    # PAGE: SYSTEM INFO
-    # ========================================================================
-    
-    elif page == "ℹ️ System Info":
-        st.header("System Information")
-        
-        # Check API health
-        st.subheader("API Status")
+    with st.sidebar:
         try:
-            response = requests.get(f"{API_URL}/health", timeout=5)
-            if response.status_code == 200:
-                health = response.json()
-                col1, col2, col3 = st.columns(3)
-                
-                with col1:
-                    st.metric("Status", "🟢 Healthy" if health['status'] == 'healthy' else "🔴 Unhealthy")
-                with col2:
-                    st.metric("Model", "✓ Loaded" if health['model_loaded'] else "✗ Not Loaded")
-                with col3:
-                    st.metric("Database", "✓ Connected" if health['database_connected'] else "✗ Not Connected")
-            else:
-                st.error("API responded with error")
-        except:
-            st.error("Cannot connect to API. Make sure the server is running on http://localhost:8000")
-        
-        # System documentation
-        st.subheader("About This System")
-        st.markdown("""
-        ### IoT-Based Heart Disease Prediction System
-        
-        **Components:**
-        - Wearable sensors (MAX30102, AD8232, temperature sensor)
-        - ESP32 microcontroller for data collection
-        - FastAPI backend for ML inference
-        - Machine Learning models (Random Forest, XGBoost, etc.)
-        - SHAP for model explainability
-        - Streamlit dashboard for visualization
-        
-        **Features:**
-        - Real-time vital sign monitoring
-        - Cardiovascular risk assessment
-        - Explainable AI predictions
-        - Historical trend analysis
-        - Automated alerts
-        
-        **⚠️ DISCLAIMER:**
-        This is a research prototype and **NOT** a medical device.
-        - Do NOT use for clinical diagnosis
-        - Consult healthcare professionals for medical decisions
-        - Data is for demonstration purposes only
-        """)
-        
-        # Links
-        st.subheader("Resources")
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            st.markdown("[📖 API Documentation](http://localhost:8000/docs)")
-            st.markdown("[📊 Data Files](./data/)")
-        
-        with col2:
-            st.markdown("[🤖 Model Info](./models/)")
-            st.markdown("[💾 Database](./data/predictions.db)")
+            known = [d["device_id"] for d in api("GET", "/devices")]
+        except ApiError:
+            known = []
+        st.selectbox("Device", known or ["ESP32_001"], key="device", accept_new_options=True)
+        st.caption("Educational prototype trained on synthetic data. **Not a medical device.** "
+                   "In an emergency, call your local emergency number.")
+    try:
+        page.run()
+    except ApiError as error:
+        st.error(str(error))
 
 
-if __name__ == "__main__":
-    main()
+main()
