@@ -1,3 +1,5 @@
+> **Historical planning document.** It describes the first design; see [README.md](README.md) for how the project works now.
+
 # IoT Heart Disease Prediction - Implementation Guide
 ## Step-by-Step Implementation Without ECG
 

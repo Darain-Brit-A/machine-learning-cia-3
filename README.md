@@ -1,493 +1,165 @@
-# IoT Heart Disease Prediction System
+# Heart Risk Monitor
 
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.104+-009688.svg?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.28+-FF4B4B.svg?style=flat&logo=streamlit&logoColor=white)](https://streamlit.io)
-[![Scikit-Learn](https://img.shields.io/badge/Scikit--Learn-1.3+-F7931E.svg?style=flat&logo=scikit-learn&logoColor=white)](https://scikit-learn.org)
-[![XGBoost](https://img.shields.io/badge/XGBoost-2.0+-EB5424.svg?style=flat)](https://xgboost.readthedocs.io)
-[![CatBoost](https://img.shields.io/badge/CatBoost-1.2+-FFA000.svg?style=flat)](https://catboost.ai)
-[![SHAP](https://img.shields.io/badge/SHAP-Explainability-brightgreen.svg?style=flat)](https://shap.readthedocs.io)
-[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg?style=flat&logo=docker&logoColor=white)](https://www.docker.com)
+A small end-to-end IoT prototype: a wearable posts vital signs to an API, a model scores the reading, rule-based alerts check the vitals, and a dashboard shows what happened and why.
 
-An end-to-end, IoT-enabled cardiovascular risk prediction and real-time vital signs monitoring prototype. The system ingests streaming health telemetry from wearable edge devices (ESP32 microcontrollers with pulse and temperature sensors), processes features through an asynchronous **FastAPI** backend, evaluates patient risk using trained **Machine Learning** models with **SHAP explainability**, stores longitudinal telemetry in **SQLite**, and presents real-time analytics in an interactive **Streamlit** clinician/patient dashboard.
+> **Not a medical device.** The data is synthetic and nothing here has been validated on people. Do not use it for diagnosis, treatment or emergencies.
 
 ```
-┌─────────────────┐       Wi-Fi / HTTP        ┌────────────────────────┐
-│  Wearable IoT   │ ────────────────────────> │    FastAPI Backend     │
-│  (ESP32 Node)   │   POST /predict (JSON)    │    (Port 8000)         │
-└─────────────────┘                           └───────────┬────────────┘
-                                                          │
-                    ┌─────────────────────────────────────┴───────────────────────────────────┐
-                    ▼                                     ▼                                   ▼
-        ┌───────────────────────┐             ┌───────────────────────┐           ┌───────────────────────┐
-        │   ML Inference &      │             │    SQLite Database    │           │  Streamlit Dashboard  │
-        │   SHAP Explanations   │             │   (data/predictions.db)│           │      (Port 8501)      │
-        └───────────────────────┘             └───────────────────────┘           └───────────────────────┘
+wearable / simulator ──POST /predict──> FastAPI ──> model + alerts ──> SQLite
+                                           ▲
+                                           └──── Streamlit dashboard
 ```
 
----
+## Quickstart
 
-## ⚠️ Important Medical & Educational Disclaimer
-
-> **IMPORTANT**: This project is developed strictly for **educational, academic, research, and prototype demonstration purposes**. 
-> - The training data is **synthetic** longitudinal telemetry.
-> - The software and models have **not been clinically validated or approved by regulatory bodies (FDA, CE, CDSCO, etc.)**.
-> - It **must not** be used as a medical device, for clinical diagnosis, real patient treatment, emergency response, or medical decision-making.
-
----
-
-## 📑 Table of Contents
-
-- [System Architecture](#-system-architecture)
-- [Key Features](#-key-features)
-- [Repository Structure](#-repository-structure)
-- [Dataset & Feature Dictionary](#-dataset--feature-dictionary)
-- [Machine Learning Pipeline & Model Evaluation](#-machine-learning-pipeline--model-evaluation)
-- [Explainable AI (SHAP)](#-explainable-ai-shap)
-- [Backend API Specification](#-backend-api-specification)
-- [Streamlit Dashboard](#-streamlit-dashboard)
-- [IoT Hardware & Firmware (ESP32)](#-iot-hardware--firmware-esp32)
-- [Installation & Quickstart](#-installation--quickstart)
-- [Docker Deployment](#-docker-deployment)
-- [Testing & Quality Assurance](#-testing--quality-assurance)
-- [Configuration Reference](#-configuration-reference)
-- [Roadmap & Future Enhancements](#-roadmap--future-enhancements)
-
----
-
-## 🏛 System Architecture
-
-The project is designed with a decoupled 4-tier microservices/edge architecture:
-
-```
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ 1. EDGE LAYER (IoT Hardware & Firmware)                                                │
-│    • ESP32 NodeMCU / DevKit V1                                                         │
-│    • MAX30102 Pulse Oximeter & Heart-Rate Sensor (I2C)                                  │
-│    • DHT22 Ambient / Skin Temperature Sensor (GPIO 4)                                  │
-│    • Edge feature packing into JSON payloads dispatched over 2.4GHz Wi-Fi               │
-└────────────────────────────────────────────────────────────────────────────────────────┘
-                                           │
-                                           ▼ HTTP POST /predict
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ 2. INGESTION & INFERENCE LAYER (FastAPI Backend)                                       │
-│    • Request validation via strict Pydantic v2 schemas                                 │
-│    • SQLite persistence for raw readings (`readings` table)                            │
-│    • Feature alignment & scaling using pre-fitted `StandardScaler`                     │
-│    • Real-time classification: Logistic Regression / Random Forest / XGBoost / CatBoost│
-│    • Dynamic vital sign threshold alerts + high cardiovascular risk triggers          │
-│    • Feature importance & local SHAP value computation                                 │
-│    • Prediction archiving in SQLite (`predictions` table)                              │
-└────────────────────────────────────────────────────────────────────────────────────────┘
-                                           │
-                    ┌──────────────────────┴──────────────────────┐
-                    ▼                                             ▼
-┌──────────────────────────────────────┐      ┌──────────────────────────────────────────┐
-│ 3. PERSISTENCE LAYER (SQLite Engine) │      │ 4. VISUALIZATION LAYER (Streamlit App)   │
-│    • `readings` (Raw IoT telemetry)  │      │    • Real-time KPI vital gauges          │
-│    • `predictions` (Scores & SHAP)   │      │    • Dual Blood Pressure display         │
-│    • ACID transactions with WAL mode │      │    • Longitudinal risk trajectory charts │
-└──────────────────────────────────────┘      │    • Global & local SHAP bar charts      │
-                                              │    • Active multi-device telemetry viewer│
-                                              └──────────────────────────────────────────┘
-```
-
----
-
-## ✨ Key Features
-
-- **End-to-End IoT Pipeline**: Automated telemetry flow from embedded firmware to cloud API to UI.
-- **Robust Machine Learning Suite**: Four trained classification algorithms (Logistic Regression, Random Forest, XGBoost, CatBoost) with patient-stratified data splits to prevent information leakage.
-- **Model Explainability with SHAP**: Interpret predictions transparently with Tree and Linear SHAP explainers (Waterfall & Summary charts).
-- **Automated Vital Sign Alerts**: Real-time anomaly detection for Tachycardia/Bradycardia ($HR < 50$ or $> 120$ BPM), Hypoxemia ($SpO_2 < 94\%$), and Hypertensive Crisis ($SBP > 180$ or $< 90$ mmHg).
-- **Asynchronous REST API**: Fast, non-blocking ingestion built with FastAPI and auto-generated Swagger/OpenAPI documentation.
-- **Modern Interactive Dashboard**: Premium Streamlit interface featuring Plotly gauges, historical charts, dynamic device switching, and health metrics.
-- **Comprehensive Automation**: Complete one-command pipeline launcher (`STARTUP.py`), synthetic dataset generator, ECG DSP signal processor, and mock IoT client simulator.
-- **Containerized Ready**: Full multi-container Docker & Docker Compose setup with volume persistence.
-
----
-
-## 📂 Repository Structure
-
-```
-.
-├── config.py                         # Centralized configuration, thresholds, feature sets & paths
-├── requirements.txt                  # Python runtime dependencies
-├── STARTUP.py                        # Automated guided bootstrap & setup wizard
-├── Dockerfile                        # Multi-stage production container image
-├── docker-compose.yml                # Multi-service orchestration (API + Dashboard)
-├── IMPLEMENTATION_GUIDE.md           # Step-by-step architectural design & implementation guide
-│
-├── data/                             # Data storage & preprocessing directory
-│   ├── heart_iot_synthetic.csv       # 20,000-sample longitudinal synthetic dataset
-│   ├── heart_iot_synthetic.parquet   # High-efficiency columnar storage format
-│   ├── data_dictionary.csv           # Detailed metadata & feature definitions
-│   ├── dataset_summary.json          # Summary statistics & cohort distributions
-│   ├── predictions.db                # Runtime SQLite database (readings & predictions)
-│   └── preprocessed/                 # Scaled train/test feature matrices and artifacts
-│
-├── models/                           # Trained ML weights, metadata & visualizations
-│   ├── best_model_info.json          # Production model metadata & feature manifest
-│   ├── logistic_regression.pkl       # Serialized Logistic Regression model
-│   ├── random_forest.pkl             # Serialized Random Forest classifier
-│   ├── xgboost.pkl                   # Serialized XGBoost model
-│   ├── catboost.pkl                  # Serialized CatBoost classifier
-│   ├── scaler.pkl                    # Production StandardScaler
-│   ├── feature_names.json            # Strict feature ordering definition
-│   ├── model_comparison.csv          # Cross-model evaluation metrics table
-│   ├── validation_report.json        # 5-fold cross-validation & threshold report
-│   ├── confusion_matrices.png        # Multi-model confusion matrix plots
-│   ├── roc_curves.png                # Combined ROC curves plot
-│   ├── precision_recall_curve.png    # Precision-Recall curves plot
-│   ├── threshold_analysis.png        # Decision threshold optimization plot
-│   └── shap_summary_bar_*.png        # Global SHAP importance visualizations
-│
-├── scripts/                          # Machine learning, DSP, and simulation utilities
-│   ├── generate_dataset.py           # Synthetic longitudinal cohort generator
-│   ├── validate_dataset.py           # Dataset integrity, distribution & range checker
-│   ├── preprocess_data.py            # Feature cleaning, median imputation & scaling
-│   ├── train_models.py               # Model training, hyperparameter setup & evaluation
-│   ├── ml_pipeline.py                # End-to-end master ML orchestration pipeline
-│   ├── validate_model.py             # 5-fold patient-level cross-validation & calibration
-│   ├── shap_explainer.py             # Core SHAP explanation helper classes
-│   ├── explain_shap.py               # SHAP artifact generation & visualization exporter
-│   ├── ecg_processor.py              # Butterworth bandpass filter & Pan-Tompkins QRS DSP
-│   ├── mock_iot_device.py            # Simulated streaming IoT hardware client
-│   └── test_demo.py                  # End-to-end integration & scenario testing script
-│
-├── server/                           # FastAPI Backend application
-│   ├── main.py                       # Application endpoints, inference engine & database operations
-│   ├── database/                     # Modular database connection & models
-│   ├── routes/                       # Modular route controllers
-│   ├── schemas/                      # Pydantic validation schemas
-│   └── utils/                        # Server-side utilities & loggers
-│
-├── dashboard/                        # Frontend UI application
-│   └── app.py                        # Streamlit web dashboard with Plotly charts
-│
-└── tests/                            # Automated test suite
-    └── test_api.py                   # API unit and integration test suite
-```
-
----
-
-## 📊 Dataset & Feature Dictionary
-
-The pipeline uses a synthetic longitudinal cohort of **1,000 distinct patients** comprising **20,000 observations** (average 20 observations per patient, range 7–37).
-
-### Patient-Level Data Splitting
-To prevent **data leakage** across time-series observations of the same individual, dataset splitting is strictly stratified by `patient_id`:
-- **Training Set (70%)**: 700 patients (~14,049 samples)
-- **Test Set (30%)**: 300 patients (~5,951 samples)
-
-### Feature Manifest
-
-| Feature Name | Data Type | Valid Range | Optimal Range | Description |
-|---|---|---|---|---|
-| `patient_id` | Integer | $0 - 999$ | N/A | Unique synthetic patient identifier |
-| `age` | Integer | $18 - 120$ | $30 - 85$ | Patient age in years |
-| `sex` | Binary | $0, 1$ | $0, 1$ | Biological sex ($0 = \text{Female}, 1 = \text{Male}$) |
-| `heart_rate_bpm` | Float | $20 - 200$ | $60 - 100$ | Heart rate from wearable pulse sensor (BPM) |
-| `spo2_percent` | Float | $70 - 100$ | $95 - 100$ | Blood oxygen saturation ($\%$) |
-| `body_temperature_c` | Float | $32.0 - 42.0$ | $36.5 - 37.5$ | Body/skin temperature ($^\circ\text{C}$) |
-| `systolic_bp_mmhg` | Float | $60 - 250$ | $90 - 120$ | Systolic blood pressure ($\text{mm Hg}$) |
-| `diastolic_bp_mmhg` | Float | $30 - 150$ | $60 - 80$ | Diastolic blood pressure ($\text{mm Hg}$) |
-| `activity_level` | Categorical | $0 - 3$ | N/A | Physical activity level ($0=\text{Rest}, 1=\text{Light}, 2=\text{Mod}, 3=\text{Vig}$) |
-| `ecg_hr_bpm` *(opt)* | Float | $20 - 200$ | $60 - 100$ | Heart rate derived from ECG waveform |
-| `ecg_rr_interval_ms` *(opt)* | Float | $200 - 2000$ | $600 - 1000$ | Mean RR interval between heartbeats ($\text{ms}$) |
-| `ecg_rmssd_ms` *(opt)* | Float | $0 - 300$ | $20 - 100$ | Root Mean Square of Successive Differences ($\text{ms}$) |
-| `ecg_sdnn_ms` *(opt)* | Float | $0 - 400$ | $30 - 150$ | Standard deviation of NN intervals ($\text{ms}$) |
-| `ecg_signal_quality` *(opt)* | Float | $0 - 100$ | $80 - 100$ | ECG signal-to-noise quality metric ($\%$) |
-| **`label` (Target)** | Binary | $0, 1$ | N/A | **Target Risk**: $0 = \text{Lower Risk}, 1 = \text{Higher Risk}$ |
-
----
-
-## 🤖 Machine Learning Pipeline & Model Evaluation
-
-Four classification models were benchmarked on the test set. Due to high discriminatory power on standardized physiological vectors, **Logistic Regression** was chosen as the default lightweight, highly interpretable production model, with **Random Forest** as the ensemble backup.
-
-### Benchmark Results (Held-Out Test Set)
-
-| Model | Accuracy | Precision | Recall | F1-Score | ROC-AUC | Status |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Logistic Regression** | **95.60%** | **79.07%** | **40.48%** | **0.535** | **0.968** | 🏆 **Active Default** |
-| **Random Forest** | 95.00% | 78.65% | 27.78% | 0.411 | 0.955 | 🛡️ Secondary Fallback |
-| **XGBoost** | 95.62% | 77.14% | 42.86% | 0.551 | 0.958 | ⚡ Supported |
-| **CatBoost** | 95.40% | 74.81% | 40.08% | 0.522 | 0.963 | ⚡ Supported |
-
-### 5-Fold Cross-Validation Performance (Logistic Regression)
-- **Mean Cross-Validated ROC-AUC**: `0.9779 ± 0.0029`
-- **Mean Cross-Validated Recall**: `95.19% ± 1.22%`
-- **Mean Cross-Validated Accuracy**: `91.66% ± 0.30%`
-
----
-
-## 🔍 Explainable AI (SHAP)
-
-Trust and interpretability are paramount in biomedical computing. The system integrates **SHAP (SHapley Additive exPlanations)** to provide both macro-level and individual decision insights.
-
-### Global Feature Importance
-Across the cohort, feature attribution follows clear clinical patterns:
-1. **Systolic Blood Pressure (`systolic_bp_mmhg`)**: Highest overall positive contributor to cardiovascular risk score.
-2. **Heart Rate (`heart_rate_bpm`)**: Elevated resting heart rate strongly shifts risk score upwards.
-3. **Age (`age`)**: Progressive demographic baseline factor.
-4. **Diastolic Blood Pressure (`diastolic_bp_mmhg`)**: Significant secondary hemodynamic marker.
-5. **Blood Oxygen (`spo2_percent`)**: Protective negative contribution when $>97\%$; risk driver when $<94\%$.
-
-### Local Prediction Transparency
-Every response returned by `POST /predict` contains local explanation data showing which vital signs pushed the patient towards higher or lower risk categories.
-
----
-
-## 🔌 Backend API Specification
-
-The backend is built with **FastAPI** running on **Uvicorn** (`http://localhost:8000`).
-
-### Interactive Documentation
-- **Swagger UI**: [http://localhost:8000/docs](http://localhost:8000/docs)
-- **ReDoc UI**: [http://localhost:8000/redoc](http://localhost:8000/redoc)
-
-### Endpoint Summary
-
-| Method | Endpoint | Description | Request / Query |
-|---|---|---|---|
-| `GET` | `/` | Service root and navigation links | None |
-| `GET` | `/health` | System status, DB connectivity, model loading check | None |
-| `POST` | `/predict` | Ingests sensor reading, stores in DB, runs ML inference & alerts | JSON `SensorReading` body |
-| `GET` | `/latest/{device_id}` | Retrieves most recent reading & prediction pair for a device | Path: `device_id` |
-| `GET` | `/readings/{device_id}` | Retrieves historical raw telemetry points | Path: `device_id`, Query: `limit` |
-| `GET` | `/predictions/{device_id}` | Retrieves historical predictions with explanations | Path: `device_id`, Query: `limit` |
-| `GET` | `/stats/{device_id}` | Aggregate statistics (reading counts, alert count, vital averages)| Path: `device_id` |
-
-### Sample `POST /predict` Request
+Needs Python 3.12 or newer.
 
 ```bash
-curl -X POST "http://localhost:8000/predict" \
-     -H "Content-Type: application/json" \
-     -d '{
-       "device_id": "ESP32_001",
-       "timestamp": "2026-09-16T12:00:00Z",
-       "heart_rate_bpm": 88.5,
-       "spo2_percent": 96.8,
-       "body_temperature_c": 36.7,
-       "systolic_bp_mmhg": 145.0,
-       "diastolic_bp_mmhg": 92.0,
-       "activity_level": 1
-     }'
-```
-
-### Sample Response Payload
-
-```json
-{
-  "device_id": "ESP32_001",
-  "timestamp": "2026-09-16T12:00:00Z",
-  "input_features": {
-    "age": 60.0,
-    "sex": 0.0,
-    "heart_rate_bpm": 88.5,
-    "spo2_percent": 96.8,
-    "body_temperature_c": 36.7,
-    "systolic_bp_mmhg": 145.0,
-    "diastolic_bp_mmhg": 92.0,
-    "activity_level": 1.0
-  },
-  "prediction": 1,
-  "risk_score": 0.742,
-  "confidence": 0.742,
-  "explanation": {
-    "model_type": "LogisticRegression",
-    "prediction_class": "Higher Risk",
-    "risk_score": 0.742,
-    "confidence": 0.742
-  },
-  "alert": true,
-  "message": "⚠️ Higher Risk (Score: 74.20%)"
-}
-```
-
----
-
-## 💻 Streamlit Dashboard
-
-The frontend application (`dashboard/app.py`) runs at `http://localhost:8501`.
-
-### Key Dashboard Views & Modules
-- **Vital Signs Overview Cards**: Real-time cards displaying Heart Rate (BPM), $SpO_2$ ($\%$), Body Temperature ($^\circ\text{C}$), and Blood Pressure ($\text{mm Hg}$) with physiological status indicators.
-- **Risk Evaluation Gauges**: Plotly radial gauge displaying current cardiovascular risk percentage, color-coded into *Lower Risk* (Green), *Moderate Risk* (Amber), and *High Risk* (Red).
-- **Time-Series Telemetry Trends**: Historical charts showing vital signs over time alongside changing risk score trajectories.
-- **Explainability Explorer**: Interactive view displaying top feature contributions for the latest telemetry reading.
-- **Device Management & Historical Logs**: Device selector dropdown, historical telemetry table, raw database query explorer, and alert counters.
-
----
-
-## 📡 IoT Hardware & Firmware (ESP32)
-
-### Hardware Components
-1. **ESP32 DevKit V1 Microcontroller** (Wi-Fi 802.11 b/g/n, 2.4 GHz)
-2. **MAX30102 / MAX30105 Pulse Oximeter Module** (I2C interface)
-3. **DHT22 Temperature & Humidity Sensor** (Single-bus digital interface)
-4. *(Optional / Roadmap)* **AD8232 Single-Lead ECG Monitor** (Analog ADC input)
-
-### Circuit Wiring Table
-
-| Sensor / Module | Sensor Pin | ESP32 GPIO Pin | Description |
-|---|---|---|---|
-| **MAX30102** | `VCC` | `3V3` / `VIN` (3.3V) | Power supply |
-| | `GND` | `GND` | Ground |
-| | `SDA` | `GPIO 21` | I2C Data line |
-| | `SCL` | `GPIO 22` | I2C Clock line |
-| **DHT22** | `VCC` | `3V3` | Power supply |
-| | `GND` | `GND` | Ground |
-| | `DATA` | `GPIO 4` | Digital data pin (with 10k pullup) |
-
-### Firmware Configuration
-In your Arduino IDE or PlatformIO project, configure your local network credentials and server IP:
-```cpp
-const char* WIFI_SSID     = "YOUR_WIFI_SSID";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char* API_URL       = "http://<YOUR_COMPUTER_LAN_IP>:8000/predict";
-const char* DEVICE_ID     = "ESP32_001";
-```
-
-> **Note**: For local development without physical hardware, use the built-in simulator:
-> ```powershell
-> python scripts/mock_iot_device.py
-> ```
-
----
-
-## 🚀 Installation & Quickstart
-
-### Prerequisites
-- Python 3.10, 3.11, or 3.12
-- Git
-- (Optional) Docker and Docker Compose
-
-### 1. Clone the Repository
-```bash
-git clone https://github.com/Darain-Brit-A/machine-learning-cia-3.git
-cd machine-learning-cia-3
-```
-
-### 2. Setup Virtual Environment
-**Windows (PowerShell):**
-```powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+.venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+python STARTUP.py               # API on :8000, dashboard on :8501
 ```
 
-**Linux / macOS:**
+In a second terminal, send simulated readings:
+
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+python scripts/mock_iot_device.py --scenario at-risk    # also: healthy, crisis
+python scripts/mock_iot_device.py --scenario at-risk --no-bp   # like a wearable without a cuff
 ```
 
-### 3. Automated Bootstrap (One Command)
-Run the guided startup utility to verify data, train all models, and validate artifacts:
-```bash
-python STARTUP.py
-```
+Then open <http://localhost:8501>. API docs are at <http://localhost:8000/docs>.
 
-### 4. Or Run Individual Pipeline Steps Manually
-```bash
-# Step 1: Generate synthetic dataset
-python scripts/generate_dataset.py
+With Docker: `docker compose up --build`. The image trains the models as it builds. Both ports are reachable from this computer only unless you set `HEART_BIND`.
 
-# Step 2: Validate dataset integrity
-python scripts/validate_dataset.py
+## Layout
 
-# Step 3: Run the end-to-end ML pipeline (training + SHAP)
-python scripts/ml_pipeline.py
-```
+| Path | What it holds |
+|---|---|
+| `heart/` | Shared core: config, data generator, features, training, scoring, alerts, ECG, storage |
+| `server/main.py` | HTTP API |
+| `dashboard/app.py` | Dashboard: live monitor, history, what-if, model performance |
+| `scripts/mock_iot_device.py` | Simulated wearable |
+| `scripts/validate_dataset.py` | Data report; fails on duplicates or impossible values |
+| `notebooks/` | Dataset exploration |
+| `models/` | `model.joblib` (both pipelines) and `metadata.json` (metrics, thresholds, curves) |
+| `tests/` | API, core and dashboard tests |
 
-### 5. Launch Application Services
+## The data
 
-**Terminal 1 — Start the FastAPI Backend:**
-```powershell
-python -m uvicorn server.main:app --reload --host 0.0.0.0 --port 8000
-```
+`python -m heart.data` writes 20,000 readings from 1,000 synthetic patients, one per minute, 49.5% labelled higher-risk. The label is a noisy weighted sum of a hidden per-patient risk, age, blood pressure, SpO₂ and heart rate. Heart rate explained by activity is subtracted first, so exercise alone does not count as risk.
 
-**Terminal 2 — Start the Streamlit Dashboard:**
-```powershell
-streamlit run dashboard/app.py
-```
+The ECG columns are generated but not used by the models: in this data they carry nothing that heart rate and activity do not.
 
-**Terminal 3 (Optional) — Run Mock IoT Sensor Stream:**
-```powershell
-python scripts/mock_iot_device.py
-```
+## The models
 
-Access the dashboard at **`http://localhost:8501`** and API documentation at **`http://localhost:8000/docs`**.
+There are two, because the target sensors cannot measure blood pressure:
 
----
-
-## 🐳 Docker Deployment
-
-The repository includes a ready-to-run multi-container setup via Docker Compose.
-
-```powershell
-# Build and run API and Dashboard containers
-docker compose up --build
-```
-
-- **FastAPI Backend**: `http://localhost:8000`
-- **Streamlit Dashboard**: `http://localhost:8501`
-- Host volumes `data/` and `models/` are mounted automatically for data persistence.
-
-To stop the containers:
-```powershell
-docker compose down
-```
-
----
-
-## 🧪 Testing & Quality Assurance
-
-### Automated Unit & API Tests
-Run the test suite using Python's built-in `unittest`:
-```powershell
-python -m unittest tests/test_api.py -v
-```
-
-### End-to-End System Demo Test
-Execute the comprehensive end-to-end scenario testing script to verify all live endpoints, database persistence, and threshold alerts:
-```powershell
-python scripts/test_demo.py
-```
-
----
-
-## ⚙️ Configuration Reference
-
-All constants, model hyperparameters, and alerting thresholds are maintained centrally in [`config.py`](config.py):
-
-| Parameter | Default Value | Description |
+| Model | Used when | Inputs |
 |---|---|---|
-| `ALERT_THRESHOLDS['high_risk_score']` | `0.70` | Model risk score alert cutoff ($> 70\%$) |
-| `ALERT_THRESHOLDS['heart_rate_min']` | `50 BPM` | Bradycardia warning threshold |
-| `ALERT_THRESHOLDS['heart_rate_max']` | `120 BPM` | Tachycardia warning threshold |
-| `ALERT_THRESHOLDS['spo2_min']` | `94.0%` | Hypoxemia warning threshold |
-| `ALERT_THRESHOLDS['systolic_bp_max']` | `180 mm Hg` | Hypertensive crisis warning cutoff |
-| `ALERT_THRESHOLDS['systolic_bp_min']` | `90 mm Hg` | Hypotension warning cutoff |
-| `TEST_SIZE` | `0.2` | Evaluation split proportion |
-| `RANDOM_SEED` | `42` | Global reproducibility seed |
+| Full | the reading has systolic and diastolic pressure (from a cuff) | 13 |
+| Wearable only | it does not | 9 |
 
----
+The inputs are age, sex, heart rate, SpO₂, temperature, activity level and (full model only) blood pressure, plus averages over the last 10 minutes of heart rate, SpO₂, activity and pressure. Training and serving build these with the same code, and a test checks they match.
 
-## 🗺️ Roadmap & Future Enhancements
+**How each is chosen** (`python -m heart.train`):
 
-- [ ] **Hardware SpO2 DSP**: Integrate real-time Red/IR AC/DC ratio extraction algorithms for raw MAX30102 photodiode values.
-- [ ] **Hardware Blood Pressure**: Connect cuff-based or optical PTT blood-pressure devices over UART / Bluetooth Low Energy (BLE).
-- [ ] **Edge ECG Integration**: Deploy real-time Pan-Tompkins QRS wave detection directly on ESP32 firmware using AD8232 analog inputs.
-- [ ] **Patient Profile Registry**: Implement user login and dynamic patient profile management (individual baseline age, sex, medical history).
-- [ ] **Production Cloud Deployment**: Transition SQLite to PostgreSQL / TimescaleDB with OAuth2 JWT authentication and TLS/HTTPS encryption.
+1. 20% of patients are set aside and not used until the end.
+2. Logistic regression, random forest, XGBoost and CatBoost are compared with patient-grouped 5-fold cross-validation.
+3. The simplest one within one standard error of the best is picked.
+4. The decision threshold is set from out-of-fold predictions to reach 90% recall.
+5. The result is scored once on the held-out patients.
 
----
+Logistic regression was picked for both. That is expected: the label is close to a linear formula, so this comparison says nothing about which model would suit real patients. In the saved models, older age, higher heart rate or blood pressure, or lower SpO₂ never lower the score; a test checks this.
 
-## 📄 License & Attribution
+### Results on 200 held-out patients (4,005 readings)
 
-This project is created for academic coursework and educational demonstration purposes. All synthetic datasets and code artifacts are provided for learning, research, and non-clinical development.
+| Metric (95% interval, patients resampled) | Full | Wearable only |
+|---|:-:|:-:|
+| Recall | 0.876 (0.846 – 0.902) | 0.879 (0.848 – 0.908) |
+| Precision | 0.926 (0.903 – 0.942) | 0.822 (0.777 – 0.854) |
+| F1 | 0.901 (0.878 – 0.919) | 0.849 (0.816 – 0.874) |
+| Accuracy | 0.911 (0.897 – 0.925) | 0.857 (0.834 – 0.879) |
+| Average precision | 0.971 (0.958 – 0.979) | 0.934 (0.906 – 0.950) |
+| ROC AUC | 0.975 (0.967 – 0.981) | 0.941 (0.924 – 0.954) |
+
+| Candidate, cross-validated average precision | Full | Wearable only |
+|---|:-:|:-:|
+| Logistic Regression | **0.979** | **0.950** |
+| Random Forest | 0.960 | 0.905 |
+| XGBoost | 0.974 | 0.945 |
+| CatBoost | 0.978 | 0.950 |
+
+Baselines on the same patients: **age alone** reaches average precision 0.80 (accuracy 0.74), and a rule (recent systolic ≥ 150 or heart rate ≥ 100) reaches recall 0.57 at precision 0.78.
+
+| If this is not supplied | Full: recall / precision | Wearable: recall / precision |
+|---|:-:|:-:|
+| Age | 0.84 / 0.89 | 0.80 / 0.72 |
+| SpO₂ | 0.86 / 0.90 | 0.86 / 0.81 |
+| Activity level | 0.82 / 0.84 | 0.76 / 0.71 |
+
+### Read these numbers with care
+
+- The data comes from a formula in `heart/data.py`. The scores show how well the models recovered that formula, and the scores near 100% reflect how clean it is.
+- Age is the strongest input. Set it for every device (`PUT /devices/{id}/profile`).
+- Recall on the held-out patients (0.88) is a little under the 90% the threshold was tuned for.
+- A device that reports no activity level while its wearer exercises will look higher-risk than it is.
+- Averages use whatever arrived in the last 10 minutes. After a longer gap, the score rests on the current reading alone.
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/predict` | Score and store a reading |
+| `POST` | `/simulate` | Score a hypothetical case without storing it |
+| `POST` | `/ecg` | Heart rate and HRV from a raw ECG trace |
+| `GET` | `/devices` | Known devices |
+| `GET`/`PUT` | `/devices/{id}/profile` | Age and sex for a device |
+| `GET` | `/latest/{id}`, `/readings/{id}`, `/stats/{id}` | Stored data |
+| `GET` | `/model` | Model metadata and metrics |
+| `GET` | `/health` | 200 when the model is loaded, otherwise 503 |
+
+```bash
+curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" \
+  -d '{"device_id":"ESP32_001","age":64,"sex":1,"heart_rate_bpm":96,"spo2_percent":95.5,"systolic_bp_mmhg":158,"diastolic_bp_mmhg":98}'
+```
+
+Only `device_id` and `heart_rate_bpm` are required. Without both blood pressure values the wearable-only model is used (`model_variant` in the response). Other missing inputs are filled with training medians and listed in `imputed_features`. Age and sex are remembered per device. Device IDs are up to 64 letters, digits, `_`, `.` or `-`, starting with a letter or digit. Values outside physical ranges, and timestamps before 2020 or more than 5 minutes in the future, are rejected with 422. Sending the same reading with the same `timestamp` again returns the first result without storing it twice.
+
+`risk_level` is `low` (below that model's threshold), `elevated`, or `high` (0.8 and above). `alert` is true for `high` or for any vital-sign warning, which is worked out separately from the model.
+
+### Settings
+
+| Variable | Effect |
+|---|---|
+| `HEART_API_KEY` | When set, every route except `/` and `/health` needs an `X-API-Key` header |
+| `HEART_CORS_ORIGINS` | Comma-separated browser origins to allow (none by default) |
+| `HEART_ALLOWED_HOSTS` | Extra host names the API answers to. IP addresses, `localhost` and `api` always work; other names get 400 |
+| `STREAMLIT_SERVER_ALLOWED_HOSTS` | Host names the dashboard answers to (default: this computer only, see `.streamlit/config.toml`) |
+| `HEART_DB` | Database file (default `data/monitor.db`) |
+| `API_URL` | Where the dashboard and simulator find the API |
+
+## Connecting real hardware
+
+`STARTUP.py` listens on this computer only. To accept readings from a device on your network, set a key and bind to all interfaces:
+
+```powershell
+$env:HEART_API_KEY = "choose-a-long-random-value"
+python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
+```
+
+Traffic is plain HTTP, so the key and readings are visible to others on the network. Use this only on a network you trust.
+
+`/ecg` returns no heart rate when the detected beats do not resemble each other (noise or a loose electrode). The dashboard does not plot ECG, and the models do not use it.
+
+No firmware is included. A typical build is an ESP32 with a MAX30102 (heart rate, SpO₂; I²C on GPIO 21/22) and a temperature sensor (GPIO 4), posting the JSON above. Those sensors do not measure blood pressure, so leave it out unless you have a cuff reading.
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+Regenerate data and retrain with `python -m heart.data` and then `python -m heart.train`; check the data with `python scripts/validate_dataset.py`. The saved model is a pickle, so scikit-learn is pinned; retrain after upgrading it. Only load model files you trust.
